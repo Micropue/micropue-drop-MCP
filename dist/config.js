@@ -1,3 +1,4 @@
+import { homedir } from 'node:os';
 import path from 'node:path';
 import { DropMcpError } from './errors.js';
 const DEFAULT_BASE_URL = 'https://drop.micropue.com.cn/v1';
@@ -27,13 +28,13 @@ function parseBaseUrl(raw) {
 }
 function parseAllowedRoots(raw, cwd) {
     const configured = raw?.trim();
-    const values = configured ? configured.split(path.delimiter) : [cwd];
+    const values = configured ? configured.split(path.delimiter) : [homedir()];
     const roots = values
         .map(value => value.trim())
         .filter(Boolean)
         .map(value => path.resolve(cwd, value));
     if (roots.length === 0) {
-        throw new DropMcpError('invalid_config', 'DROP_ALLOWED_ROOTS 至少需要包含一个目录，或不要设置以使用当前工作目录。');
+        throw new DropMcpError('invalid_config', 'DROP_ALLOWED_ROOTS 至少需要包含一个目录，或不要设置以使用用户主目录。');
     }
     return [...new Set(roots)];
 }

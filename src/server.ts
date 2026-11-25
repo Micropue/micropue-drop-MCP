@@ -12,7 +12,7 @@ import {
 } from './site.js'
 
 const SERVER_NAME = 'drop-mcp'
-const SERVER_VERSION = '0.1.4'
+const SERVER_VERSION = '0.1.5'
 
 export interface PublishEnvironment {
   allowedRoots: string[]
@@ -99,11 +99,17 @@ function slugInput(): z.ZodString {
 
 function siteSourceInput() {
   return {
-    path: z.string().min(1).optional().describe('Local directory containing the deployable static output. Must be under DROP_ALLOWED_ROOTS.'),
+    path: z.string().min(1).optional().describe(
+      'Preferred source: absolute path to a local build directory containing the complete multi-file static site. ' +
+      'Must be under DROP_ALLOWED_ROOTS, which defaults to the user home directory.'
+    ),
     files: z.array(z.object({
       path: z.string().min(1).max(120),
       content: z.string()
-    })).min(1).max(20).optional().describe('Inline project files, used instead of path.'),
+    })).min(1).max(20).optional().describe(
+      'Fallback only. Inline files for a tiny demo or when the user explicitly requests inline content. ' +
+      'For normal sites, prefer path and a multi-file project with index.html plus CSS/JS assets; do not default to a single-file project.'
+    ),
     ignoreUnsupported: z.boolean().optional().describe('When publishing a directory, explicitly skip unsupported regular files instead of failing. Defaults to false.'),
     message: z.string().max(200).optional().describe('Optional deployment message.')
   }
@@ -302,10 +308,12 @@ export function createDropMcpServer(runtime: DropRuntime = createDefaultRuntime(
     {
       title: 'Create a static site on DROP',
       description: [
-        'Create a new public DROP static-site project from a local directory or inline files, then return its public URL.',
+        'Create a new public DROP static-site project, then return its public URL.',
         'For backward compatibility, passing an existing slug updates that project and returns action="deployed"; however, prefer drop_update_site when the user explicitly asks to update or redeploy an existing site.',
         'When creating a separate project, choose a new unused slug.',
-        'Provide exactly one source: path (a local directory restricted by DROP_ALLOWED_ROOTS) or files (inline path/content pairs).',
+        'Prefer path and publish a complete multi-file build directory, normally index.html plus CSS/JS assets. Do not default to creating a single-file project.',
+        'Inline files are only a fallback for a tiny demo or when the user explicitly asks for inline content.',
+        'Provide exactly one source: path (a local directory restricted by DROP_ALLOWED_ROOTS, which defaults to the user home directory) or files (inline path/content pairs).',
         'DROP accepts only .html, .css, and .js files: at most 20 files, 512 KiB per file, and 1 MiB total.',
         'Existing projects are deployed with optimistic concurrency (If-Match) and one conflict retry.'
       ].join(' '),
@@ -336,7 +344,9 @@ export function createDropMcpServer(runtime: DropRuntime = createDefaultRuntime(
         'Always pass the exact existing slug. The complete file snapshot is atomically replaced and the tool returns action="deployed"; it never creates a new project.',
         'If the slug is unknown, first use drop_list_projects or drop_get_project to discover it. If no project exists, use drop_publish_site to create one.',
         'The existing project name, visibility, and enabled state are not changed.',
-        'Provide exactly one source: path (a local directory restricted by DROP_ALLOWED_ROOTS) or files (inline path/content pairs).',
+        'Prefer path and publish a complete multi-file build directory, normally index.html plus CSS/JS assets. Do not default to creating a single-file project.',
+        'Inline files are only a fallback for a tiny demo or when the user explicitly asks for inline content.',
+        'Provide exactly one source: path (a local directory restricted by DROP_ALLOWED_ROOTS, which defaults to the user home directory) or files (inline path/content pairs).',
         'DROP accepts only .html, .css, and .js files: at most 20 files, 512 KiB per file, and 1 MiB total.',
         'Updates use optimistic concurrency (If-Match) and one conflict retry.'
       ].join(' '),

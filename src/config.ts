@@ -1,3 +1,4 @@
+import { homedir } from 'node:os'
 import path from 'node:path'
 import { DropMcpError } from './errors.js'
 
@@ -40,7 +41,7 @@ function parseBaseUrl(raw: string | undefined): string {
 
 function parseAllowedRoots(raw: string | undefined, cwd: string): string[] {
   const configured = raw?.trim()
-  const values = configured ? configured.split(path.delimiter) : [cwd]
+  const values = configured ? configured.split(path.delimiter) : [homedir()]
   const roots = values
     .map(value => value.trim())
     .filter(Boolean)
@@ -49,7 +50,7 @@ function parseAllowedRoots(raw: string | undefined, cwd: string): string[] {
   if (roots.length === 0) {
     throw new DropMcpError(
       'invalid_config',
-      'DROP_ALLOWED_ROOTS 至少需要包含一个目录，或不要设置以使用当前工作目录。'
+      'DROP_ALLOWED_ROOTS 至少需要包含一个目录，或不要设置以使用用户主目录。'
     )
   }
   return [...new Set(roots)]

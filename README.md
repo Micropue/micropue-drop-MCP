@@ -51,13 +51,15 @@ MCP 服务器本质上是一个由宿主启动的进程：
       "command": "npx",
       "args": ["-y", "@micropue/drop-mcp"],
       "env": {
-        "DROP_API_KEY": "your-api-key",
-        "DROP_ALLOWED_ROOTS": "/path/to/sites"
+        "DROP_API_KEY": "your-api-key"
       }
     }
   }
 }
 ```
+
+不设置 `DROP_ALLOWED_ROOTS` 时，默认允许发布用户主目录下的静态站点。若希望遵循最小权限原则，
+建议把它显式设置为具体的构建目录。
 
 也可以在本地开发目录中执行 `npm install` 后使用 `npm run build`。构建入口为 `dist/index.js`。
 
@@ -78,7 +80,7 @@ npm run build
 | `DROP_API_KEY` | 是 | 无 | DROP Personal API Key |
 | `DROP_API_BASE` | 否 | `https://drop.micropue.com.cn/v1` | DROP API Base URL |
 | `DROP_REQUEST_TIMEOUT_MS` | 否 | `20000` | 请求超时，1000–120000 毫秒 |
-| `DROP_ALLOWED_ROOTS` | 否 | MCP 进程当前目录 | 允许发布的本地目录；多个目录用系统路径分隔符分隔 |
+| `DROP_ALLOWED_ROOTS` | 否 | 用户主目录 | 允许发布的本地目录；多个目录用系统路径分隔符分隔 |
 | `DROP_ENV_FILE` | 否 | 项目根目录 `.env` | 可指定其他 env 文件；相对路径按 MCP 进程当前目录解析 |
 
 复制 `.env.example` 为 `.env` 并填入 Key。服务器启动时会优先读取入口文件相邻的项目根目录 `.env`，然后尝试当前目录 `.env`。已经存在的进程环境变量优先级更高；也可以通过 `DROP_ENV_FILE` 指定其他文件。
@@ -99,9 +101,12 @@ Windows 使用 `;` 分隔。
 [mcp_servers.drop]
 command = "npx"
 args = ["-y", "@micropue/drop-mcp"]
-env = { DROP_API_KEY = "your-api-key", DROP_ALLOWED_ROOTS = "/path/to/sites" }
+env = { DROP_API_KEY = "your-api-key" }
 startup_timeout_sec = 20
 ```
+
+如需限制可发布范围，可在 `env` 中同时设置
+`DROP_ALLOWED_ROOTS = "/path/to/sites"`。
 
 ### Claude Desktop
 
@@ -114,8 +119,7 @@ startup_timeout_sec = 20
       "command": "npx",
       "args": ["-y", "@micropue/drop-mcp"],
       "env": {
-        "DROP_API_KEY": "your-api-key",
-        "DROP_ALLOWED_ROOTS": "/path/to/sites"
+        "DROP_API_KEY": "your-api-key"
       }
     }
   }
@@ -126,7 +130,11 @@ startup_timeout_sec = 20
 
 ## 发布站点
 
-### 发布本地构建目录
+普通站点应优先发布完整的多文件构建目录。一个真实站点通常至少包含 `index.html` 和
+CSS/JS 资源，不要把页面、样式和脚本全部塞进单个 HTML 文件。模型调用工具时应优先选择
+`path`；只有在用户明确要求内联内容或无法访问本地目录时，才使用 `files`。
+
+### 推荐：发布本地多文件构建目录
 
 让模型调用：
 
@@ -139,7 +147,8 @@ startup_timeout_sec = 20
 }
 ```
 
-`path` 必须位于 `DROP_ALLOWED_ROOTS` 中。建议始终使用绝对路径，因为相对路径会相对于 MCP 服务器进程的当前目录解析。
+`path` 必须位于 `DROP_ALLOWED_ROOTS` 中；未配置该变量时默认允许用户主目录。建议始终使用
+绝对路径，因为相对路径会相对于 MCP 服务器进程的当前目录解析。
 
 ### 更新已有站点
 
@@ -165,7 +174,7 @@ startup_timeout_sec = 20
 `drop_publish_site` 为兼容旧调用仍支持复用已有 `slug`，但模型面对已有站点时应优先
 选择语义更明确的 `drop_update_site`。
 
-### 使用内联文件
+### 内联文件（仅特殊场景）
 
 ```json
 {
@@ -173,13 +182,23 @@ startup_timeout_sec = 20
   "files": [
     {
       "path": "index.html",
-      "content": "<!doctype html><html><body><h1>Hello DROP</h1></body></html>"
+      "content": "<!doctype html><html><head><link rel=\"stylesheet\" href=\"assets/site.css\"></head><body><h1>Hello DROP</h1><script src=\"assets/app.js\"></script></body></html>"
+    },
+    {
+      "path": "assets/site.css",
+      "content": "body { font-family: sans-serif; }"
+    },
+    {
+      "path": "assets/app.js",
+      "content": "console.log('Hello DROP')"
     }
   ]
 }
 ```
 
 `path` 与 `files` 必须且只能提供一个。`name` 仅在首次创建项目时使用。
+`files` 只适合用户明确要求的微型内联示例或自动化场景，不应作为普通站点发布或多文件
+站点更新的默认方式。
 
 成功结果包含：
 
@@ -310,15 +329,15 @@ npm publish --access public --otp=123456
 ### 后续自动发布
 
 不要复用或移动已经存在的标签。先把 `package.json` 和 `package-lock.json` 中的版本改成
-一个从未使用过的新版本，例如 `0.1.2`，提交并推送代码，然后创建并推送同名标签：
+一个从未使用过的新版本，例如 `0.1.6`，提交并推送代码，然后创建并推送同名标签：
 
 ```bash
-npm version 0.1.2 --no-git-tag-version
+npm version 0.1.6 --no-git-tag-version
 git add package.json package-lock.json
-git commit -m "release: v0.1.2"
+git commit -m "release: v0.1.6"
 git push origin main
-git tag v0.1.2
-git push origin v0.1.2
+git tag v0.1.6
+git push origin v0.1.6
 ```
 
 工作流会执行测试与构建、生成 npm tarball、上传 GitHub Actions artifact，然后通过 OIDC
