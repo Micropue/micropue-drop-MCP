@@ -7,7 +7,8 @@ import type {
   DropProject,
   DropProjectDeploymentResponse,
   DropProjectList,
-  DropProjectSummary
+  DropProjectSummary,
+  ProjectPatchInput
 } from './types.js'
 
 export type DropFetch = (input: string | URL | Request, init?: RequestInit) => Promise<Response>
@@ -190,6 +191,25 @@ export class DropClient {
       `projects/${encodeURIComponent(projectId)}/deploy`,
       {
         method: 'POST',
+        body: input,
+        headers: {
+          'If-Match': `"rev-${revision}"`,
+          'Idempotency-Key': idempotencyKey()
+        }
+      }
+    )
+    return response.data
+  }
+
+  async updateProject(
+    projectId: string,
+    revision: number,
+    input: ProjectPatchInput
+  ): Promise<DropProject> {
+    const response = await this.request<DropProject>(
+      `projects/${encodeURIComponent(projectId)}`,
+      {
+        method: 'PATCH',
         body: input,
         headers: {
           'If-Match': `"rev-${revision}"`,

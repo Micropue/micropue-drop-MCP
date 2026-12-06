@@ -28,6 +28,7 @@ MCP 服务器本质上是一个由宿主启动的进程：
 | `drop_get_project` | 按 `projectId` 或 `slug` 获取项目及文件 | 只读 |
 | `drop_publish_site` | 创建静态站点，返回公开 URL；复用已有 slug 时兼容更新 | 写入 |
 | `drop_update_site` | 更新一个已存在的项目，返回公开 URL | 写入 |
+| `drop_set_project_expiry` | 设置、修改、清除或查询项目的自动过期时间 | 写入/只读 |
 
 建议发布前先调用一次 `drop_whoami`，确认 Key 具备：
 
@@ -155,7 +156,7 @@ CSS/JS 资源，不要把页面、样式和脚本全部塞进单个 HTML 文件�
 更新站点时调用 `drop_update_site`，并继续使用原来的 `slug`。它会复用已有项目并
 原子替换完整文件快照，结果中的 `action` 为 `deployed`。该工具不会创建新项目：
 如果 slug 不存在，会返回 `project_not_found`。已有项目的名称、可见性和启用状态
-不会改变。
+不会改变；只有显式传入 `expiresAt` 或 `expiresInDays` 时，才会同时更新项目的有效期。
 
 ```json
 {
@@ -212,11 +213,41 @@ CSS/JS 资源，不要把页面、样式和脚本全部塞进单个 HTML 文件�
   "revision": 1,
   "deploymentId": "部署 ID",
   "fileCount": 1,
-  "totalBytes": 68
+  "totalBytes": 68,
+  "expiresAt": null
 }
 ```
 
 `action` 为 `created` 表示新建，`deployed` 表示替换了已有项目的文件快照。
+`expiresAt` 为项目到期时间，`null` 表示永久保留。
+
+### 设置项目有效期
+
+DROP v1 支持给项目设置自动过期时间，到期后项目会被自动删除。有三种方式：
+
+- 创建项目时，在 `drop_publish_site` 中传入 `expiresAt`（ISO-8601 日期时间）或
+  `expiresInDays`（从当前时间起的整数天数，1–3650），有效期随创建请求一起生效。
+- 更新站点时，在 `drop_update_site` 中传入 `expiresAt` 或 `expiresInDays`，
+  文件部署成功后再设置有效期。
+- 单独管理已有项目的有效期，调用 `drop_set_project_expiry`：
+
+```json
+{
+  "slug": "my-site",
+  "expiresInDays": 30
+}
+```
+
+`drop_set_project_expiry` 支持：
+
+- `expiresAt` 传入 ISO-8601 日期时间设置绝对过期时间，例如 `"2027-01-31T23:59:59.000Z"`；
+  带时区的时间会自动转换为 UTC。
+- `expiresInDays` 传入相对天数（1–3650），与 `expiresAt` 二选一。
+- `expiresAt` 传入 `null` 清除有效期，项目将永久保留。
+- 两者都不传时只查询并返回当前有效期，不做任何修改。
+- 项目用 `projectId` 或 `slug` 二选一指定。
+
+有效期必须是晚于当前时间的未来时刻；到期后项目被自动删除，无法恢复。
 
 ## 部署行为
 
@@ -227,6 +258,8 @@ CSS/JS 资源，不要把页面、样式和脚本全部塞进单个 HTML 文件�
 - 遇到 `412 revision_conflict` 时重新读取项目并重试一次。
 - 创建时遇到 `409` 会重新按 slug 查询，以处理并发创建竞争。
 - 写请求都带 `Idempotency-Key`。
+- 有效期通过 `PATCH /projects/{id}` 修改；在 `drop_publish_site`/`drop_update_site` 中设置有效期时，
+  如果 PATCH 失败，部署结果仍会返回，但会附加一条警告。
 - 不会修改已有项目的名称、可见性或启用状态；若项目被停用或设置了密码，结果中会给出警告。
 
 ## DROP 限制
@@ -366,6 +399,7 @@ git push origin v0.1.6
 | `src/drop/client.ts` | DROP HTTP 客户端、认证、超时和错误映射 |
 | `src/publish.ts` | 创建/部署 upsert 与并发冲突重试 |
 | `src/site.ts` | 静态目录扫描、路径安全和 DROP 限制校验 |
+| `src/expiry.ts` | 有效期参数解析与归一化 |
 | `src/config.ts` | 环境变量解析 |
 | `src/errors.ts` | 可读错误模型 |
 

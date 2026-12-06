@@ -26,6 +26,7 @@ export interface DropProjectSummary {
   visibility: DropVisibility
   enabled: boolean
   revision: number
+  expiresAt: string | null
   updatedAt: string
 }
 
@@ -91,6 +92,16 @@ export interface CreateProjectInput {
   folders: string[]
   files: DropFileInput[]
   message?: string
+  expiresAt?: string | null
+}
+
+export interface ProjectPatchInput {
+  name?: string
+  slug?: string
+  visibility?: DropVisibility
+  password?: string
+  enabled?: boolean
+  expiresAt?: string | null
 }
 
 export interface DeployProjectInput {

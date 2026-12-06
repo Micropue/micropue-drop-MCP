@@ -3,13 +3,15 @@ import type {
   DropProjectDeploymentResponse,
   DropProjectSummary
 } from './drop/types.js'
-import { DropMcpError } from './errors.js'
+import { DropMcpError, formatError } from './errors.js'
 import type { SiteSnapshot } from './site.js'
 
 export interface PublishSiteInput {
   slug: string
   name: string
   message?: string
+  /** Normalized ISO-8601 UTC expiry; applied on create and on existing projects. */
+  expiresAt?: string
   snapshot: SiteSnapshot
   requireExisting?: boolean
 }
@@ -26,6 +28,7 @@ export interface PublishSiteResult {
   totalBytes: number
   visibility: 'public' | 'password'
   enabled: boolean
+  expiresAt: string | null
   publiclyAccessible: boolean
   retriedAfterConflict: boolean
   warnings: string[]
@@ -40,6 +43,7 @@ export interface PublishClient {
     folders: string[]
     files: Array<{ path: string; content: string }>
     message?: string
+    expiresAt?: string | null
   }): Promise<DropProjectDeploymentResponse>
   deployProject(
     projectId: string,
@@ -50,6 +54,11 @@ export interface PublishClient {
       message?: string
     }
   ): Promise<DropProjectDeploymentResponse>
+  updateProject(
+    projectId: string,
+    revision: number,
+    input: { expiresAt: string | null }
+  ): Promise<DropProject>
 }
 
 function responseError(message: string): DropMcpError {
@@ -108,6 +117,46 @@ function isHttpStatus(error: unknown, status: number): boolean {
   return error instanceof DropMcpError && error.statusCode === status
 }
 
+/**
+ * Applies an expiration to an already-existing project via PATCH, retrying
+ * once after a revision conflict. Returns the API-reported expiresAt.
+ *
+ * A repeated conflict is rethrown without a statusCode so the caller's deploy
+ * retry loop does not mistake a metadata conflict for a deployment conflict.
+ */
+async function applyProjectExpiry(
+  client: PublishClient,
+  projectId: string,
+  slug: string,
+  revision: number,
+  expiresAt: string
+): Promise<string | null> {
+  let currentRevision = revision
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const updated = await client.updateProject(projectId, currentRevision, { expiresAt })
+      return updated.expiresAt ?? null
+    } catch (error) {
+      if (!isHttpStatus(error, 412)) throw error
+      if (attempt > 0) {
+        throw new DropMcpError(
+          'expiry_update_conflict',
+          '设置有效期时持续遇到 revision 冲突，请稍后重试。'
+        )
+      }
+      const refreshed = await client.findProjectBySlug(slug)
+      if (!refreshed) {
+        throw new DropMcpError(
+          'project_not_found',
+          `设置有效期时 revision 冲突，且无法重新找到 slug 为 "${slug}" 的项目。`
+        )
+      }
+      currentRevision = refreshed.revision
+    }
+  }
+  throw new DropMcpError('update_failed', '设置有效期未完成。')
+}
+
 export async function publishSite(
   client: PublishClient,
   input: PublishSiteInput
@@ -145,7 +194,8 @@ export async function publishSite(
         visibility: 'public',
         folders: input.snapshot.folders,
         files,
-        ...(input.message ? { message: input.message } : {})
+        ...(input.message ? { message: input.message } : {}),
+        ...(input.expiresAt === undefined ? {} : { expiresAt: input.expiresAt })
       }))
       return {
         url: response.project.url,
@@ -159,6 +209,7 @@ export async function publishSite(
         totalBytes: response.deployment.totalBytes,
         visibility: response.project.visibility,
         enabled: response.project.enabled,
+        expiresAt: response.project.expiresAt ?? null,
         publiclyAccessible: response.project.enabled && response.project.visibility === 'public',
         retriedAfterConflict: false,
         warnings: [...warnings, ...accessWarnings(response.project)]
@@ -187,6 +238,24 @@ export async function publishSite(
           ...(input.message ? { message: input.message } : {})
         }
       ))
+
+      // Deployment succeeded; a requested expiry is applied afterwards so the
+      // file replacement and the metadata change never conflict with each other.
+      let expiresAt = response.project.expiresAt ?? null
+      if (input.expiresAt !== undefined) {
+        try {
+          expiresAt = await applyProjectExpiry(
+            client,
+            response.project.id,
+            input.slug,
+            response.project.revision,
+            input.expiresAt
+          )
+        } catch (error) {
+          warnings.push(`部署已成功，但设置有效期失败：${formatError(error)}`)
+        }
+      }
+
       return {
         url: response.project.url,
         projectId: response.project.id,
@@ -199,6 +268,7 @@ export async function publishSite(
         totalBytes: response.deployment.totalBytes,
         visibility: response.project.visibility,
         enabled: response.project.enabled,
+        expiresAt,
         publiclyAccessible: response.project.enabled && response.project.visibility === 'public',
         retriedAfterConflict,
         warnings: [...warnings, ...accessWarnings(response.project)]

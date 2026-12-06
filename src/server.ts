@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { readDropConfig } from './config.js'
 import { DropClient } from './drop/client.js'
 import { DropMcpError, formatError, inputError } from './errors.js'
+import { resolveExpiresAt } from './expiry.js'
 import { publishSite, type PublishSiteResult } from './publish.js'
 import {
   createSiteSnapshot,
@@ -12,7 +13,7 @@ import {
 } from './site.js'
 
 const SERVER_NAME = 'drop-mcp'
-const SERVER_VERSION = '0.1.5'
+const SERVER_VERSION = '0.1.6'
 
 export interface PublishEnvironment {
   allowedRoots: string[]
@@ -115,6 +116,19 @@ function siteSourceInput() {
   }
 }
 
+function expiryInput() {
+  return {
+    expiresAt: z.string().optional().describe(
+      'Optional project expiration date-time in ISO-8601 format, e.g. 2027-01-31T23:59:59.000Z. ' +
+      'The project is deleted automatically after this time. ' +
+      'When creating a new project the expiry is part of creation; on drop_update_site it additionally sets or changes the expiry of the existing project.'
+    ),
+    expiresInDays: z.number().int().min(1).max(3650).optional().describe(
+      'Optional relative expiration in whole days from now (1–3650), alternative to expiresAt. Do not provide both.'
+    )
+  }
+}
+
 function publishText(result: PublishSiteResult): string {
   const lines = [
     result.action === 'created' ? '已创建并发布静态站点。' : '已更新并部署已有静态站点。',
@@ -124,6 +138,7 @@ function publishText(result: PublishSiteResult): string {
     `revision: ${result.revision}`,
     `文件: ${result.fileCount} 个，共 ${result.totalBytes} 字节`
   ]
+  if (result.expiresAt) lines.push(`有效期至: ${result.expiresAt}（到期后自动删除）`)
   if (!result.publiclyAccessible) lines.push('注意: 站点当前不是公开可访问状态。')
   if (result.retriedAfterConflict) lines.push('说明: 部署遇到 revision 冲突，已重新读取并成功重试。')
   if (result.warnings.length > 0) {
@@ -158,6 +173,8 @@ interface SitePublishToolInput {
   files?: Array<{ path: string; content: string }> | undefined
   ignoreUnsupported?: boolean | undefined
   message?: string | undefined
+  expiresAt?: string | undefined
+  expiresInDays?: number | undefined
 }
 
 async function executeSitePublish(
@@ -186,10 +203,15 @@ async function executeSitePublish(
     }
 
     const message = normalizeMessage(input.message)
+    const expiresAt = resolveExpiresAt({
+      ...(input.expiresAt === undefined ? {} : { expiresAt: input.expiresAt }),
+      ...(input.expiresInDays === undefined ? {} : { expiresInDays: input.expiresInDays })
+    })
     const result = await publishSite(runtime.getClient(), {
       slug,
       name: requireName(input.name, slug),
       ...(message === undefined ? {} : { message }),
+      ...(expiresAt == null ? {} : { expiresAt }),
       snapshot,
       requireExisting
     })
@@ -197,6 +219,10 @@ async function executeSitePublish(
   } catch (error) {
     return failure(error)
   }
+}
+
+function isPreconditionFailed(error: unknown): boolean {
+  return error instanceof DropMcpError && error.statusCode === 412
 }
 
 export function createDropMcpServer(runtime: DropRuntime = createDefaultRuntime()): McpServer {
@@ -323,7 +349,8 @@ export function createDropMcpServer(runtime: DropRuntime = createDefaultRuntime(
           'Project name used only when creating a new project. Defaults to the slug. ' +
           'When an existing slug is reused for an update, the existing project name is kept.'
         ),
-        ...siteSourceInput()
+        ...siteSourceInput(),
+        ...expiryInput()
       }),
       annotations: {
         readOnlyHint: false,
@@ -343,7 +370,7 @@ export function createDropMcpServer(runtime: DropRuntime = createDefaultRuntime(
         'Update an existing DROP static-site project identified by slug, then return its public URL.',
         'Always pass the exact existing slug. The complete file snapshot is atomically replaced and the tool returns action="deployed"; it never creates a new project.',
         'If the slug is unknown, first use drop_list_projects or drop_get_project to discover it. If no project exists, use drop_publish_site to create one.',
-        'The existing project name, visibility, and enabled state are not changed.',
+        'The existing project name, visibility, and enabled state are not changed, unless expiresAt or expiresInDays is provided to set a new expiration.',
         'Prefer path and publish a complete multi-file build directory, normally index.html plus CSS/JS assets. Do not default to creating a single-file project.',
         'Inline files are only a fallback for a tiny demo or when the user explicitly asks for inline content.',
         'Provide exactly one source: path (a local directory restricted by DROP_ALLOWED_ROOTS, which defaults to the user home directory) or files (inline path/content pairs).',
@@ -355,7 +382,8 @@ export function createDropMcpServer(runtime: DropRuntime = createDefaultRuntime(
           '要更新的已有 DROP 项目 slug，1–40 位小写字母、数字或连字符；大写会自动转小写。' +
           '必须传入已存在的 slug；如果不知道 slug，先用 drop_list_projects 或 drop_get_project 查询。'
         ),
-        ...siteSourceInput()
+        ...siteSourceInput(),
+        ...expiryInput()
       }),
       annotations: {
         readOnlyHint: false,
@@ -365,6 +393,87 @@ export function createDropMcpServer(runtime: DropRuntime = createDefaultRuntime(
       }
     },
     async input => executeSitePublish(runtime, input, true)
+  )
+
+  server.registerTool(
+    'drop_set_project_expiry',
+    {
+      title: 'Set or clear a DROP project expiration',
+      description: [
+        'Set, change, clear, or read the automatic expiration date of a DROP project.',
+        'When the expiration date passes, DROP deletes the project automatically; a project without an expiration is kept permanently.',
+        'Identify the project by exactly one of projectId or slug.',
+        'To set an expiry, provide exactly one of expiresAt (an ISO-8601 date-time) or expiresInDays (whole days from now).',
+        'To remove the expiry, pass expiresAt: null.',
+        'When neither is provided, the tool only reports the current expiration without changing anything.',
+        'Updates use optimistic concurrency (If-Match) and one conflict retry.'
+      ].join(' '),
+      inputSchema: z.object({
+        projectId: z.string().min(1).max(100).optional().describe('DROP project UUID.'),
+        slug: slugInput().optional(),
+        expiresAt: z.string().nullable().optional().describe(
+          'New expiration date-time in ISO-8601 format, e.g. 2027-01-31T23:59:59.000Z. ' +
+          'Time zones are converted to UTC. Pass null to remove the expiration so the project is kept permanently.'
+        ),
+        expiresInDays: z.number().int().min(1).max(3650).optional().describe(
+          'New expiration as whole days from now (1–3650), alternative to expiresAt. Do not provide both.'
+        )
+      }),
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true
+      }
+    },
+    async input => {
+      try {
+        const provided = Number(Boolean(input.projectId)) + Number(Boolean(input.slug))
+        if (provided !== 1) {
+          throw inputError('projectId 和 slug 必须且只能提供一个。')
+        }
+
+        const resolved = resolveExpiresAt({
+          ...(input.expiresAt === undefined ? {} : { expiresAt: input.expiresAt }),
+          ...(input.expiresInDays === undefined ? {} : { expiresInDays: input.expiresInDays })
+        })
+
+        const client = runtime.getClient()
+        const project = input.projectId
+          ? (await client.getProject(input.projectId)).project
+          : await client.getProjectBySlug(normalizeSlug(input.slug as string))
+
+        if (resolved === undefined) {
+          const text = project.expiresAt
+            ? `当前有效期至 ${project.expiresAt}，到期后项目将被自动删除。`
+            : '该项目当前没有设置有效期，将永久保留。'
+          return success(text, { ok: true, expiresAt: project.expiresAt ?? null, project })
+        }
+
+        let current = project
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          try {
+            const updated = await client.updateProject(current.id, current.revision, {
+              expiresAt: resolved
+            })
+            const text = resolved === null
+              ? '已清除有效期，项目将永久保留。'
+              : `已设置有效期至 ${updated.expiresAt ?? resolved}，到期后项目将被自动删除。`
+            return success(text, {
+              ok: true,
+              expiresAt: updated.expiresAt ?? null,
+              project: updated
+            })
+          } catch (error) {
+            if (!isPreconditionFailed(error) || attempt > 0) throw error
+            current = (await client.getProject(current.id)).project
+          }
+        }
+        throw new DropMcpError('update_failed', '设置有效期未完成。')
+      } catch (error) {
+        return failure(error)
+      }
+    }
   )
 
   return server

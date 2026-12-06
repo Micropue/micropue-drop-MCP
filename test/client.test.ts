@@ -96,6 +96,52 @@ describe('DropClient', () => {
     })
   })
 
+  it('patches project metadata with revision preconditions', async () => {
+    const fetchMock = vi.fn<DropFetch>(async () => jsonResponse({
+      id: 'project-id',
+      name: 'Demo',
+      slug: 'demo',
+      path: '/micropue/demo/',
+      url: 'https://dropcontent.example.test/micropue/demo/',
+      visibility: 'public',
+      enabled: true,
+      revision: 4,
+      expiresAt: '2027-01-31T23:59:59.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+      hasPassword: false,
+      folders: [],
+      files: [],
+      createdAt: '2026-01-01T00:00:00.000Z',
+      lastDeployedAt: null
+    }))
+    const client = clientWithFetch(fetchMock)
+
+    await client.updateProject('project-id', 3, {
+      expiresAt: '2027-01-31T23:59:59.000Z'
+    })
+
+    const [url, init] = fetchMock.mock.calls[0] ?? []
+    expect(String(url)).toBe(`${BASE_URL}/projects/project-id`)
+    expect(init?.method).toBe('PATCH')
+    const headers = new Headers(init?.headers)
+    expect(headers.get('if-match')).toBe('"rev-3"')
+    expect(headers.get('idempotency-key')).toMatch(/^drop-mcp-/)
+    expect(JSON.parse(String(init?.body))).toEqual({
+      expiresAt: '2027-01-31T23:59:59.000Z'
+    })
+  })
+
+  it('serializes a null expiry in patch bodies as an explicit clear', async () => {
+    const fetchMock = vi.fn<DropFetch>(async () => jsonResponse({}))
+    const client = clientWithFetch(fetchMock)
+
+    await client.updateProject('project-id', 3, { expiresAt: null })
+
+    expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toEqual({
+      expiresAt: null
+    })
+  })
+
   it('maps problem JSON and request metadata into a readable error', async () => {
     const fetchMock = vi.fn<DropFetch>(async () => jsonResponse({
       type: 'https://drop.example.test/problems/unauthorized',

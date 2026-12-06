@@ -132,6 +132,17 @@ export class DropClient {
         });
         return response.data;
     }
+    async updateProject(projectId, revision, input) {
+        const response = await this.request(`projects/${encodeURIComponent(projectId)}`, {
+            method: 'PATCH',
+            body: input,
+            headers: {
+                'If-Match': `"rev-${revision}"`,
+                'Idempotency-Key': idempotencyKey()
+            }
+        });
+        return response.data;
+    }
     endpoint(pathname) {
         return new URL(pathname.replace(/^\/+/, ''), `${this.baseUrl}/`);
     }

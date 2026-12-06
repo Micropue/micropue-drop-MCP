@@ -17,6 +17,7 @@ const summary: DropProjectSummary = {
   visibility: 'public',
   enabled: true,
   revision: 3,
+  expiresAt: null,
   updatedAt: '2026-01-01T00:00:00.000Z'
 }
 
@@ -72,15 +73,18 @@ function fakeClient(): {
   findProjectBySlug: ReturnType<typeof vi.fn>
   createProject: ReturnType<typeof vi.fn>
   deployProject: ReturnType<typeof vi.fn>
+  updateProject: ReturnType<typeof vi.fn>
 } {
   const findProjectBySlug = vi.fn()
   const createProject = vi.fn()
   const deployProject = vi.fn()
+  const updateProject = vi.fn()
   return {
-    client: { findProjectBySlug, createProject, deployProject },
+    client: { findProjectBySlug, createProject, deployProject, updateProject },
     findProjectBySlug,
     createProject,
-    deployProject
+    deployProject,
+    updateProject
   }
 }
 
@@ -232,6 +236,109 @@ describe('publishSite', () => {
       expect.stringContaining('停用状态'),
       expect.stringContaining('密码保护')
     ])
+  })
+
+  it('passes expiresAt through when creating a new project', async () => {
+    const fake = fakeClient()
+    fake.findProjectBySlug.mockResolvedValue(null)
+    fake.createProject.mockResolvedValue(deploymentResponse(1, {
+      expiresAt: '2027-01-31T23:59:59.000Z'
+    }))
+
+    const result = await publishSite(fake.client, {
+      slug: 'demo',
+      name: 'Demo',
+      expiresAt: '2027-01-31T23:59:59.000Z',
+      snapshot: snapshot()
+    })
+
+    expect(fake.createProject).toHaveBeenCalledWith(expect.objectContaining({
+      expiresAt: '2027-01-31T23:59:59.000Z'
+    }))
+    expect(result.expiresAt).toBe('2027-01-31T23:59:59.000Z')
+    expect(fake.updateProject).not.toHaveBeenCalled()
+  })
+
+  it('sets the expiry after deploying an existing project', async () => {
+    const fake = fakeClient()
+    fake.findProjectBySlug.mockResolvedValue(summary)
+    fake.deployProject.mockResolvedValue(deploymentResponse(4))
+    fake.updateProject.mockResolvedValue(project({
+      revision: 5,
+      expiresAt: '2027-06-01T00:00:00.000Z'
+    }))
+
+    const result = await publishSite(fake.client, {
+      slug: 'demo',
+      name: 'Demo',
+      expiresAt: '2027-06-01T00:00:00.000Z',
+      snapshot: snapshot()
+    })
+
+    expect(fake.updateProject).toHaveBeenCalledWith(summary.id, 4, {
+      expiresAt: '2027-06-01T00:00:00.000Z'
+    })
+    expect(result.expiresAt).toBe('2027-06-01T00:00:00.000Z')
+  })
+
+  it('leaves expiry untouched when deploying without an expiry input', async () => {
+    const fake = fakeClient()
+    fake.findProjectBySlug.mockResolvedValue(summary)
+    fake.deployProject.mockResolvedValue(deploymentResponse(4))
+
+    const result = await publishSite(fake.client, {
+      slug: 'demo',
+      name: 'Demo',
+      snapshot: snapshot()
+    })
+
+    expect(fake.updateProject).not.toHaveBeenCalled()
+    expect(result.expiresAt).toBeNull()
+  })
+
+  it('retries the expiry patch once after a 412', async () => {
+    const fake = fakeClient()
+    fake.findProjectBySlug
+      .mockResolvedValueOnce(summary)
+      .mockResolvedValueOnce({ ...summary, revision: 5 })
+    fake.deployProject.mockResolvedValue(deploymentResponse(4))
+    fake.updateProject
+      .mockRejectedValueOnce(
+        new DropMcpError('drop_api_error', 'Revision is stale.', { statusCode: 412 })
+      )
+      .mockResolvedValueOnce(project({ expiresAt: '2027-06-01T00:00:00.000Z' }))
+
+    const result = await publishSite(fake.client, {
+      slug: 'demo',
+      name: 'Demo',
+      expiresAt: '2027-06-01T00:00:00.000Z',
+      snapshot: snapshot()
+    })
+
+    expect(fake.updateProject).toHaveBeenCalledTimes(2)
+    expect(fake.updateProject.mock.calls[1]?.slice(0, 2)).toEqual([summary.id, 5])
+    expect(result.expiresAt).toBe('2027-06-01T00:00:00.000Z')
+    expect(result.warnings).toEqual([])
+  })
+
+  it('warns but still reports the deployment when the expiry patch fails', async () => {
+    const fake = fakeClient()
+    fake.findProjectBySlug.mockResolvedValue(summary)
+    fake.deployProject.mockResolvedValue(deploymentResponse(4))
+    fake.updateProject.mockRejectedValue(
+      new DropMcpError('drop_api_error', 'Forbidden.', { statusCode: 403 })
+    )
+
+    const result = await publishSite(fake.client, {
+      slug: 'demo',
+      name: 'Demo',
+      expiresAt: '2027-06-01T00:00:00.000Z',
+      snapshot: snapshot()
+    })
+
+    expect(result.action).toBe('deployed')
+    expect(result.expiresAt).toBeNull()
+    expect(result.warnings).toEqual([expect.stringContaining('设置有效期失败')])
   })
 
   it('does not swallow non-conflict write failures', async () => {

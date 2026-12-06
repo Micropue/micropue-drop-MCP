@@ -1,4 +1,4 @@
-import type { CreateProjectInput, DeployProjectInput, DropMe, DropProject, DropProjectDeploymentResponse, DropProjectList, DropProjectSummary } from './types.js';
+import type { CreateProjectInput, DeployProjectInput, DropMe, DropProject, DropProjectDeploymentResponse, DropProjectList, DropProjectSummary, ProjectPatchInput } from './types.js';
 export type DropFetch = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
 export interface DropClientOptions {
     apiKey: string;
@@ -28,6 +28,7 @@ export declare class DropClient {
     getProjectBySlug(slug: string): Promise<DropProject>;
     createProject(input: CreateProjectInput): Promise<DropProjectDeploymentResponse>;
     deployProject(projectId: string, revision: number, input: DeployProjectInput): Promise<DropProjectDeploymentResponse>;
+    updateProject(projectId: string, revision: number, input: ProjectPatchInput): Promise<DropProject>;
     private endpoint;
     private request;
 }
